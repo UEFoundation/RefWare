@@ -243,3 +243,60 @@ and reviewed by the human lead.
   remain deferred.
   (Entry drafted by Claude Opus 5.5, the implementing instance, for Human
   Lead review.) Reviewed and Approved by SMH on Nov. 13 2026.
+
+2026-11-22 – 2026-11-23 — Claude Code / Opus 5.5 (Anthropic)
+  Public Datasets, Accession Checks and Results Bound to Their Files
+  (RefWare 1.3).
+
+  Context. In the UEF-2607 reanalysis of public sequencing data, run in
+  MAVIS with several AI collaborators, identifier mistakes repeatedly
+  changed the work: a SIBO dataset accession that belonged to an
+  archaeology genome project, a later study's BioProject attributed to
+  another paper, a GEO series mislabelled as a BioProject, downloads cut off
+  by a restart, a sample-name key read the wrong way (correcting it changed
+  two results), and results quoted after the reruns that removed them. Each
+  was caught by a participant. The Human Lead, observing that people and
+  models mistype and misremember identifier strings at similar rates, asked
+  for RefWare to make such checks routine. The design follows a review of
+  the session's conversation and files.
+
+  RefWare 1.3 (2026-11-23).
+  - Dataset records: BioProjects, SRA studies, GEO series and dbGaP studies
+    are added from the archive's own metadata (ENA, NCBI), with the papers
+    whose text cites them (Europe PMC), and cited as APA data sets. An
+    accession whose archive record contradicts what it is said to be is
+    refused.
+  - Run tables are kept as dated, SHA-256-fingerprinted records; a refresh
+    shows what changed in the archive.
+  - Accession audit of any set of files: accessions that don't exist (with
+    one-keystroke neighbours), the wrong kind, runs beside a study they
+    aren't in, an SRA study paired with another project's BioProject, and
+    stated run counts.
+  - Sample manifests checked row by row (typos traced to the intended run);
+    downloaded reads checked by size and checksum or by record structure.
+  - Attributed, versioned rules for reading couple, visit or site out of
+    sample names.
+  - Computed results bound to the output file and line they came from; a
+    rerun that removes a number makes its claim's evidence stale (kept,
+    never deleted, no longer counted as support).
+  - Exports for collaborators without the command line, a workspace guide
+    for every MAVIS participant, and a MAVIS setting that passes each
+    session's project to RefWare.
+  184 tests (from 170 in 1.2).
+
+  First run on UEF-2607 (2026-11-23). The 20 datasets behind the
+  reanalysis were added with run counts matching the team's 4,830-row
+  manifest, which passed every check. An audit of about 43,500 accessions
+  in 157 files found that the manuscript cited a Campylobacter genome
+  project as the Rakai penile-microbiome dataset's BioProject, and that a
+  dataset listed for scanning does not exist. A download check found 40
+  incomplete files. These were reported to the team; corrections are the
+  authors' decisions.
+
+  Scope: RefWare checks identity, links and whether files changed; it does
+  not judge whether an analysis is correct. The catches that motivated the
+  design were made by the session's participants and remain credited to
+  them. The Human Lead set the direction, approved each part, and approved
+  the release.
+  (Entry drafted by Claude Opus 5.5, the implementing instance, for Human
+  Lead review.) Reviewed and Approved by SMH on Dec. 8 2026.
