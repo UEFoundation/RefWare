@@ -53,6 +53,9 @@ public struct ProjectCitationIndex: Codable, Hashable, Sendable {
     /// Review policy: may an AI's judgment set a claim's status? Off by default — an AI's
     /// judgments are kept as proposals for a person to accept.
     public var aiMayFinalize: Bool?
+    /// Test condition: an AI may accept a proposal made by a *different* model (both models recorded).
+    /// Acceptances made this way are marked `cross-model-acceptance`. Off by default; set by a person.
+    public var crossModelAcceptance: Bool?
 
     public init(project: String, references: [IDI] = [], quotes: [QuoteRecord] = [], claims: [Claim] = [], selfDomains: [String] = []) {
         self.project = project
@@ -62,7 +65,7 @@ public struct ProjectCitationIndex: Codable, Hashable, Sendable {
         self.selfDomains = selfDomains
     }
 
-    private enum CodingKeys: String, CodingKey { case project, references, quotes, claims, selfDomains, subprojects, aiMayFinalize }
+    private enum CodingKeys: String, CodingKey { case project, references, quotes, claims, selfDomains, subprojects, aiMayFinalize, crossModelAcceptance }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -73,6 +76,7 @@ public struct ProjectCitationIndex: Codable, Hashable, Sendable {
         selfDomains = try c.decodeIfPresent([String].self, forKey: .selfDomains) ?? []
         subprojects = try c.decodeIfPresent([String].self, forKey: .subprojects) ?? []
         aiMayFinalize = try c.decodeIfPresent(Bool.self, forKey: .aiMayFinalize)
+        crossModelAcceptance = try c.decodeIfPresent(Bool.self, forKey: .crossModelAcceptance)
     }
 
     public mutating func addReference(_ id: IDI) {

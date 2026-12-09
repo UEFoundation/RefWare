@@ -64,7 +64,12 @@ final class ViewState: ObservableObject {
     @Published var hasClaims: YesNo = .any
     @Published var exported: YesNo = .any
     @Published var showSubprojects = false
-    @Published var selection: IDI?
+    /// Selected rows. One → that record's inspector; several → the selection panel (move / file).
+    @Published var picked: Set<IDI> = []
+    var selection: IDI? {
+        get { picked.count == 1 ? picked.first : nil }
+        set { picked = newValue.map { [$0] } ?? [] }
+    }
     @Published var buildScope: LibraryInsights.BuildScope = .ever
 
     func toggle(_ s: MenuSection) {
@@ -191,9 +196,11 @@ struct MainView: View {
                 if v.tabs && !v.expanded.isEmpty { TabStrip(store: store, v: v) }
             }
         }
-        .inspector(isPresented: Binding(get: { v.selection != nil }, set: { if !$0 { v.selection = nil } })) {
+        .inspector(isPresented: Binding(get: { !v.picked.isEmpty }, set: { if !$0 { v.picked = [] } })) {
             if let id = v.selection, store.library[id] != nil {
                 RecordInspector(store: store, id: id).inspectorColumnWidth(min: 380, ideal: 460, max: 700)
+            } else if v.picked.count > 1 {
+                SelectionPanel(store: store, ids: Array(v.picked)).inspectorColumnWidth(min: 380, ideal: 460, max: 700)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -306,7 +313,7 @@ struct ResourceView: View {
                 TextField("Search authors, titles, journals, DOIs…", text: $v.search).textFieldStyle(.roundedBorder).frame(width: 280)
             }
             .padding(10)
-            Table(data, selection: $v.selection) {
+            Table(data, selection: $v.picked) {
                 TableColumn("IDI") { r in Text("\(r.id)").monospacedDigit() }.width(40)
                 TableColumn("Author") { r in Text(r.author) }.width(min: 90, ideal: 130)
                 TableColumn("Title") { r in Text(r.title).lineLimit(2) }.width(min: 200, ideal: 340)
@@ -324,6 +331,9 @@ struct ResourceView: View {
                 }.width(86)
                 TableColumn("Last build") { r in Text(r.lastBuild == .distantPast ? "—" : r.lastBuild.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(.secondary) }.width(80)
                 TableColumn("Sub-projects") { r in Text(r.subprojects).foregroundStyle(.secondary).lineLimit(1) }.width(min: 0, ideal: v.showSubprojects ? 110 : 0)
+            }
+            .contextMenu(forSelectionType: IDI.self) { ids in
+                if !ids.isEmpty { FilingMenu(store: store, ids: Array(ids)) }
             }
         }
     }

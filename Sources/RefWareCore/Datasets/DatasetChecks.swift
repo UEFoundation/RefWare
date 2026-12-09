@@ -524,14 +524,21 @@ public struct FastqCheck: Sendable {
 extension Library {
     /// Binds an exact excerpt of an analysis output file to a claim. The excerpt must be in the file.
     @discardableResult
-    public mutating func bindOutput(project: String, claim claimID: String, file: URL, excerpt: String, datasets: [IDI], by: String?) throws -> OutputEvidence {
+    public mutating func bindOutput(project: String, claim claimID: String, file: URL, excerpt: String, datasets: [IDI], by: String?,
+                                    script: URL? = nil, summary: URL? = nil) throws -> OutputEvidence {
         guard var index = projects[project] else { throw EvidenceError.unknownProject(project) }
         guard let c = index.claimIndex(claimID) else { throw EvidenceError.unknownClaim(claimID) }
         for d in datasets { guard self[d]?.dataset != nil else { throw DatasetError.notADataset(d) } }
         let text = try String(contentsOf: file, encoding: .utf8)
         guard let line = OutputEvidence.locate(excerpt, in: text) else { throw DatasetError.excerptNotFound(excerpt, file: OutputEvidence.displayPath(file)) }
-        let ev = OutputEvidence(path: OutputEvidence.displayPath(file), excerpt: OutputEvidence.squeeze(excerpt), line: line,
+        var ev = OutputEvidence(path: OutputEvidence.displayPath(file), excerpt: OutputEvidence.squeeze(excerpt), line: line,
                                 sha256: try FileHash.sha256(of: file), by: by, datasets: datasets.map(canonical))
+        var companions: [BoundFile] = []
+        for (role, url) in [("script", script), ("summary", summary)] {
+            guard let url else { continue }
+            companions.append(BoundFile(role: role, path: OutputEvidence.displayPath(url), sha256: try FileHash.sha256(of: url)))
+        }
+        if !companions.isEmpty { ev.companions = companions }
         var outs = index.claims[c].outputs ?? []
         outs.removeAll { $0.path == ev.path && $0.excerpt == ev.excerpt }
         outs.append(ev)
@@ -543,6 +550,15 @@ extension Library {
         for d in ev.datasets { index.addReference(d) }
         projects[project] = index
         return ev
+    }
+
+    /// Scripts and summaries that changed (or went missing) since their result was bound.
+    public func changedCompanions(project only: String? = nil) -> [(project: String, claim: String, file: BoundFile)] {
+        projects.keys.sorted().filter { only == nil || only == $0 }.flatMap { name in
+            (projects[name]?.claims ?? []).flatMap { c in
+                (c.outputs ?? []).flatMap { $0.companions ?? [] }.filter { $0.hasChanged() }.map { (name, c.id, $0) }
+            }
+        }
     }
 
     public enum OutputRecheck: Sendable {

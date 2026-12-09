@@ -163,6 +163,9 @@ func recheck(_ args: Arguments) throws {
         print("Analysis outputs: \(unchanged) unchanged, \(moved) in files that changed but still contain the excerpt, \(newlyStale.count) newly stale\(still > 0 ? ", \(still) still stale" : "").")
         if !newlyStale.isEmpty { print("  Re-derive each stale result and rebind it (`refware claims output`), or revise the claim. Its status needs a person's re-check.") }
     }
+    for c in library.changedCompanions() where !outputLog.isEmpty {
+        print("  Changed since bound: \(c.project) \(c.claim) — \(c.file.role) \(c.file.path). Rerun and rebind (`refware claims output … --\(c.file.role) …`).")
+    }
     if !stale.isEmpty { print("  Stale (no longer in the record's PDF — re-record from the right PDF, or drop): \(stale.joined(separator: ", "))") }
     if !recheckClaims.isEmpty { print("  Supported claims now without a current quote (judgment needs revalidating): \(recheckClaims.joined(separator: ", "))") }
 }

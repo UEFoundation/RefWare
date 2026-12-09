@@ -51,9 +51,15 @@ Use `--json` on read commands for parseable output: `list`, `show`, `status`, `w
 | Fetch missing PDFs | `refware capture --missing` · `refware pdf orphans` · `refware pdf attach <IDI> <file> [--move]` |
 | Check a manuscript's citations | `refware audit draft.docx -o audit.md` |
 | Import anything that lists works | `refware import file.md` — bibliographies, reading lists and annotated lists (references checked; what each item says becomes a claim), claims lists, citation matrices, chat transcripts. A DOI or arXiv ID that resolves to a different work is reported, never trusted. |
+| Add PDFs from disk | `refware pdf import a.pdf folder/ --project P [--subproject S]` (each identified from its own text; a PDF already in the library is filed, not added twice) |
+| Reorganize projects | `refware project rename UEF-OLD UEF-NEW` (backup first; records, claims, quotes and history come along) · `rename-subproject` · `remove-subproject` · `file`/`unfile <IDI>… --project P [--subproject S]` (a record a claim or quote uses can't leave its project). Ask the human lead before renaming. |
 | Add a reference list | `refware audit refs.md --project P --import-all [--subproject S]` (registry-checked; the rest as written, unverified) |
 | Find and record evidence | `refware claims evidence C31` then `--record N` |
+| Bind a computed result | `refware claims output C31 results.out.txt --text "exact figure" --script analysis.py --summary summary.md` — the figure must be in the output; script and summary are fingerprinted. A person then marks it `verified-result` (it needs a current bound output; `recheck` reports a rerun that removes the figure, or a changed script or summary). Don't use `self-citation` for computed results. |
 | Propose a judgment | `refware claims set C31 --status supported --reason direct-quote --note "…"` (a person accepts) |
+| Link a dataset to its paper | `refware dataset link PRJNA… --paper IDI` (the records stay separate; RefWare checks Europe PMC for whether the paper's full text cites the accession: confirmed / as stated / other papers) · `dataset unlink` |
+| Refused attempts | Setting a status the evidence doesn't allow, recording a quote that isn't in the PDF, or accepting a proposal you may not accept is refused **and recorded** on the claim (actor, model, attempted status, reason). `refware claims refusals [--json]` lists them. Set `REFWARE_MODEL`, so your entries name your model. |
+| Cross-model acceptance (test condition) | Only if the human lead turned it on (`project policy P --cross-model-accept yes`): `refware claims accept C31` from a *different* model than the proposer's. Both models must be recorded, and the evidence rules still apply. Each acceptance is marked `cross-model-acceptance`. |
 | Question or discuss a claim | `refware claims flag C31 --reason overclaim --note "…"` · `claims comment C31 --text "…"` · `claims history C31` |
 | Link the right source | `refware claims link C41 30 --for "WHO, 2024"` (says which unresolved citation it resolves) |
 | Re-verify quotes after PDF changes | `refware recheck --all` |

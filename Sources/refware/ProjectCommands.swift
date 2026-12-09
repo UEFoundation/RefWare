@@ -1,7 +1,7 @@
 import Foundation
 import RefWareCore
 
-/// `refware project list | create <UEF-XXXX> | add-subproject <UEF-XXXX> <name>`
+/// `refware project list | create | add-subproject | rename | rename-subproject | remove-subproject | remove | file | unfile | policy`
 func project(_ args: Arguments) throws {
     var rest = args
     let sub = rest.positionals.isEmpty ? "list" : rest.positionals.removeFirst()
@@ -39,7 +39,7 @@ func project(_ args: Arguments) throws {
     case "policy":
         // `refware project policy UEF-XXXX [--ai-may-finalize yes|no]`
         guard let name = rest.positionals.first ?? rest.options["project"], var index = library.projects[name] else {
-            throw UsageError(description: "usage: refware project policy UEF-XXXX [--ai-may-finalize yes|no]")
+            throw UsageError(description: "usage: refware project policy UEF-XXXX [--ai-may-finalize yes|no] [--cross-model-accept yes|no]")
         }
         if let v = rest.options["ai-may-finalize"] {
             guard currentReviewer().type == .human else { throw UsageError(description: "the review policy is set by a person, not an agent") }
@@ -49,7 +49,67 @@ func project(_ args: Arguments) throws {
             try library.save(to: libURL)
             History.record(HistoryEvent(kind: .projectEdited, project: name, title: "Review policy: AI judgments \(on ? "may set a claim's status" : "are proposals for a person to accept")"), forLibraryAt: libURL)
         }
+        if let v = rest.options["cross-model-accept"] {
+            guard currentReviewer().type == .human else { throw UsageError(description: "the cross-model test condition is set by a person, not an agent") }
+            let on = ["yes", "true", "on", "1"].contains(v.lowercased())
+            index.crossModelAcceptance = on ? true : nil
+            library.projects[name] = index
+            try library.save(to: libURL)
+            History.record(HistoryEvent(kind: .projectEdited, project: name, title: "Test condition: cross-model acceptance \(on ? "ON — an AI may accept another model's proposal" : "off")"), forLibraryAt: libURL)
+        }
         print("\(name): AI judgments \(index.aiMayFinalize == true ? "may set a claim's status" : "are recorded as proposals for a person to accept (default)").")
+        if index.crossModelAcceptance == true {
+            print("  Test condition ON: an AI may accept a proposal from a different model (both need REFWARE_MODEL); marked cross-model-acceptance.")
+        }
+    case "rename":
+        // `refware project rename UEF-2608 UEF-2609`
+        guard rest.positionals.count == 2 else { throw UsageError(description: "usage: refware project rename UEF-OLD UEF-NEW") }
+        let (old, new) = (rest.positionals[0], rest.positionals[1].uppercased())
+        let r = try library.renameProject(old, to: new)
+        let copy = try Library.backup(at: libURL, reason: "before-rename-\(old)")
+        try library.save(to: libURL)
+        var moved = 0
+        try History.update(forLibraryAt: libURL) { moved = $0.renameProject(old, to: new) }
+        History.record(HistoryEvent(kind: .projectEdited, project: new, title: "Project \(old) renamed \(new)"), forLibraryAt: libURL)
+        var cfg = RefWareConfig.loadSaved()
+        if cfg.project == old { cfg.project = new; try? cfg.save() }
+        print("Backup: Backups/\(copy)")
+        print("Renamed \(old) → \(new): \(r.records) records, \(r.claims) claims and \(r.quotes) verified quotes came along; \(moved) history events now list \(new) (each keeps its original wording).")
+    case "rename-subproject":
+        guard rest.positionals.count == 3 else { throw UsageError(description: "usage: refware project rename-subproject UEF-XXXX \"Old name\" \"New name\"") }
+        let (name, old, new) = (rest.positionals[0], rest.positionals[1], rest.positionals[2])
+        let r = try library.renameSubproject(old, to: new, in: name)
+        try library.save(to: libURL)
+        try History.update(forLibraryAt: libURL) { _ = $0.renameSubproject(old, to: new, in: name) }
+        History.record(HistoryEvent(kind: .projectEdited, project: name, subproject: new, title: "Sub-project “\(old)” renamed “\(new)”"), forLibraryAt: libURL)
+        print("Renamed “\(old)” → “\(new)” in \(name): \(r.records) records and \(r.claims) claims.")
+    case "remove-subproject":
+        guard rest.positionals.count == 2 else { throw UsageError(description: "usage: refware project remove-subproject UEF-XXXX \"Name\"") }
+        let (name, s) = (rest.positionals[0], rest.positionals[1])
+        let r = try library.removeSubproject(s, from: name)
+        try library.save(to: libURL)
+        History.record(HistoryEvent(kind: .projectEdited, project: name, title: "Sub-project “\(s)” removed (\(r.records) records and \(r.claims) claims stay in \(name))"), forLibraryAt: libURL)
+        print("Removed “\(s)” from \(name); its \(r.records) records and \(r.claims) claims stay in \(name).")
+    case "remove":
+        guard let name = rest.positionals.first else { throw UsageError(description: "usage: refware project remove UEF-XXXX   (empty projects only)") }
+        try library.removeEmptyProject(name)
+        try library.save(to: libURL)
+        History.record(HistoryEvent(kind: .projectEdited, title: "Empty project \(name) removed"), forLibraryAt: libURL)
+        print("Removed the empty project \(name).")
+    case "file", "unfile":
+        // `refware project file 12 14 --project UEF-2609 [--subproject S]` · `unfile` takes them out again
+        guard let name = rest.options["project"] ?? RefWareConfig.load().project, !rest.positionals.isEmpty else {
+            throw UsageError(description: "usage: refware project \(sub) <IDI>… --project UEF-XXXX [--subproject S]")
+        }
+        let ids = try rest.positionals.map { s -> IDI in guard let i = IDI(s) else { throw UsageError(description: "not an IDI: \(s)") }; return i }
+        let s = rest.options["subproject"]
+        let changed = sub == "file" ? try library.file(ids, in: name, subproject: s) : try library.unfile(ids, from: name, subproject: s)
+        try library.save(to: libURL)
+        let place = s.map { "“\($0)” in \(name)" } ?? name
+        if !changed.isEmpty {
+            History.record(HistoryEvent(kind: .projectEdited, project: name, subproject: s, title: "\(changed.count) record(s) \(sub == "file" ? "filed in" : "taken out of") \(place)", idis: changed), forLibraryAt: libURL)
+        }
+        print(changed.isEmpty ? "Nothing to change." : "\(sub == "file" ? "Filed" : "Took") \(changed.map { "IDI \($0)" }.joined(separator: ", ")) \(sub == "file" ? "in" : "out of") \(place).")
     default:
         throw UsageError(description: "unknown project subcommand \"\(sub)\"")
     }

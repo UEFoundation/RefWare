@@ -387,6 +387,26 @@ public struct SampleKeyRule: Codable, Hashable, Sendable {
 
 /// A number or statement in an analysis output file that a claim rests on — the computed counterpart of a verified
 /// quote. Bound to the file's SHA-256: when a rerun changes the file and the excerpt is gone, it goes stale.
+/// A file that goes with a computed result — the script that produced it, the summary that
+/// reports it — fingerprinted when bound. A later change is reported (rerun and rebind), not hidden.
+public struct BoundFile: Codable, Hashable, Sendable {
+    /// "script" or "summary".
+    public var role: String
+    public var path: String
+    public var sha256: String
+
+    public init(role: String, path: String, sha256: String) {
+        self.role = role
+        self.path = path
+        self.sha256 = sha256
+    }
+
+    public var fileURL: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
+
+    /// The file is missing or no longer matches its fingerprint.
+    public func hasChanged() -> Bool { (try? FileHash.sha256(of: fileURL)) != sha256 }
+}
+
 public struct OutputEvidence: Codable, Hashable, Sendable {
     /// Absolute path (`~` for the home folder).
     public var path: String
@@ -400,6 +420,8 @@ public struct OutputEvidence: Codable, Hashable, Sendable {
     public var datasets: [IDI]
     public var staleSince: Date?
     public var staleReason: String?
+    /// The script that computed it and the summary that reports it, fingerprinted when bound.
+    public var companions: [BoundFile]?
 
     public var isCurrent: Bool { staleSince == nil }
 

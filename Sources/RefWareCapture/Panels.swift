@@ -78,6 +78,9 @@ struct StatsPanel: View {
             CountRow(label: "# PDFs (IDI)", value: "\(i.withPDF.count)") { v.filter = .hasPDF }
             CountRow(label: "# Verified quotations (on claims)", value: "\(verifiedClaims.count)") { v.filter = .verifiedClaims }
             CountRow(label: "# Supported claims", value: pct(i.supportedClaims.count, i.claims.count)) { ClaimsWindow.show() }
+            if !i.verifiedResults.isEmpty {
+                CountRow(label: "# Verified results (computed)", value: pct(i.verifiedResults.count, i.claims.count)) { ClaimsWindow.show() }
+            }
             if !i.questionedClaims.isEmpty || !i.claimsWithProposals.isEmpty {
                 CountRow(label: "# Questioned · awaiting decision", value: "\(i.questionedClaims.count) · \(i.claimsWithProposals.count)") { ClaimsWindow.show() }
             }
@@ -162,6 +165,9 @@ struct ActionsPanel: View {
             action("Import references, claims or a transcript…", "text.bubble") { Task { await importTranscript() } }
             action("Verify claims (find supporting passages)…", "quote.bubble") { ClaimsWindow.show() }
             action("Create new project or sub-project…", "folder.badge.plus") { createProject() }
+            action("Import PDFs\(store.project.map { " into \(Place(project: $0, subproject: store.subproject).label)" } ?? "")…", "doc.badge.plus") {
+                if let p = needProject() { store.choosePDFs(into: Place(project: p, subproject: store.subproject)) }
+            }
             action("Export verified claims list…", "square.and.arrow.up") { exportClaims() }
             action("Pull no-hit IDI / IDI-Q list…", "list.bullet.rectangle") { pullNoHit() }
             action("Fetch missing PDFs & snapshots", "arrow.down.doc") { Task { await fetchMissing() } }
@@ -288,7 +294,7 @@ struct ActionsPanel: View {
             try lib.save(to: store.libURL)
             store.reload()
             store.message = "Imported \(count) claims from \(file): linked \(report.linked) source(s), added \(report.added.count) reference(s), \(report.unresolved.count) unresolved."
-        } catch { store.message = "\(error)" }
+        } catch { store.message = LibraryStore.explain(error) }
     }
 
     func createProject() {
@@ -363,7 +369,7 @@ struct ActionsPanel: View {
                                       source: url.path))
             store.message = "Exported \(claims.count) claims to \(url.lastPathComponent) (archived under Exports)."
             NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch { store.message = "\(error)" }
+        } catch { store.message = LibraryStore.explain(error) }
     }
 
     func pullNoHit() {
@@ -381,7 +387,7 @@ struct ActionsPanel: View {
             try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
             v.filter = .notHit(scope)
             store.message = "Wrote \(url.lastPathComponent); the Resource View now shows the no-hit records."
-        } catch { store.message = "\(error)" }
+        } catch { store.message = LibraryStore.explain(error) }
     }
 
     func fetchMissing() async {
@@ -508,6 +514,7 @@ struct RecordsPanel: View {
         case .recordDeleted: "Deleted records"
         case .claimEdited: "Claim edits, flags and comments"
         case .projectEdited: "Project changes"
+        case .refusal: "Refused attempts"
         case .other: "Other"
         }
     }
@@ -558,6 +565,18 @@ struct ProjectsPanel: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    Button("Rename project…") { store.renameProject(name) }
+                    Button("Add sub-project…") { store.addSubproject(to: name) }
+                    Button("Import PDFs into \(name)…") { store.choosePDFs(into: Place(project: name)) }
+                    Divider()
+                    Button("Remove project") { store.removeEmptyProject(name) }.disabled(!store.isEmptyProject(name))
+                }
+                .dropDestination(for: URL.self) { urls, _ in
+                    Task { await store.importPDFs(urls, into: Place(project: name)) }
+                    return true
+                }
+                .help("Right-click to rename it or add a sub-project. Drop PDFs here to add them to \(name).")
                 ForEach(index.subprojects, id: \.self) { s in
                     let n = LibraryInsights(library: store.library, history: store.history, project: name, subproject: s).references.count
                     Button { store.project = name; store.subproject = s; v.showSubprojects = true } label: {
@@ -571,10 +590,20 @@ struct ProjectsPanel: View {
                         .fontWeight(store.subproject == s && store.project == name ? .semibold : .regular)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Rename sub-project…") { store.renameSubproject(s, in: name) }
+                        Button("Import PDFs into “\(s)”…") { store.choosePDFs(into: Place(project: name, subproject: s)) }
+                        Divider()
+                        Button("Remove sub-project…") { store.removeSubproject(s, from: name) }
+                    }
+                    .dropDestination(for: URL.self) { urls, _ in
+                        Task { await store.importPDFs(urls, into: Place(project: name, subproject: s)) }
+                        return true
+                    }
                 }
             }
             Button("Whole library") { store.project = nil; store.subproject = nil }.buttonStyle(.link).padding(.top, 4)
-            Text("Add records to a sub-project from a record's detail panel (Sub-projects).").font(.caption).foregroundStyle(.secondary)
+            Text("Right-click a project or sub-project to rename it or import PDFs; drop PDFs on one to add them there. Right-click records (select several with ⌘ or ⇧) to move them.").font(.caption).foregroundStyle(.secondary)
         }
         .font(.callout)
     }

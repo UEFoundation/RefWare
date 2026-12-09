@@ -200,8 +200,11 @@ func claims(_ args: Arguments) async throws {
         }
         guard let raw = rest.options["status"] else { throw UsageError(description: "--status is required: \(ClaimStatus.allCases.map(\.rawValue).joined(separator: ", "))") }
         let reviewer = currentReviewer()
-        let outcome = try library.judge(project: project, claim: id, status: try claimStatus(raw), by: reviewer,
-                                        reasons: reasonList(rest), rationale: rest.options["note"], note: rest.options["note"])
+        let wanted = try claimStatus(raw)
+        let outcome = try loggingRefusals(&library, url: url, project: project, claim: id, attempted: wanted, action: "set status \(raw)") {
+            try $0.judge(project: project, claim: id, status: wanted, by: reviewer,
+                         reasons: reasonList(rest), rationale: rest.options["note"], note: rest.options["note"])
+        }
         try library.save(to: url)
         let c = library.projects[project]?.claims.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
         let proposed = outcome == .proposed
@@ -218,8 +221,13 @@ func claims(_ args: Arguments) async throws {
         let reviewer = currentReviewer()
         let message: String
         if sub == "accept" {
-            let status = try library.acceptProposal(project: project, claim: id, by: reviewer, note: rest.options["note"])
-            message = "\(id) → \(status.rawValue) (proposal accepted by \(reviewer.name))"
+            let pending = library.projects[project]?.claims.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }?.pendingProposals.last
+            let status = try loggingRefusals(&library, url: url, project: project, claim: id, attempted: pending?.status,
+                                             action: "accept \(pending.map { "\($0.reviewer)'s" } ?? "the") proposal") {
+                try $0.acceptProposal(project: project, claim: id, by: reviewer, note: rest.options["note"])
+            }
+            let cross = library.projects[project]?.claims.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }?.reviews.last?.reasons.contains(ReviewEvent.crossModelReason) == true
+            message = "\(id) → \(status.rawValue) (proposal accepted by \(reviewer.name)\(cross ? " — cross-model acceptance, test condition" : ""))"
         } else {
             let n = try library.rejectProposals(project: project, claim: id, by: reviewer, note: rest.options["note"])
             message = "\(id): \(n) proposal(s) declined by \(reviewer.name); status unchanged"
@@ -252,6 +260,25 @@ func claims(_ args: Arguments) async throws {
         History.record(HistoryEvent(kind: .claimEdited, project: project, title: message, idis: c?.references ?? []), forLibraryAt: url)
         print(message)
 
+    case "refusals":
+        // `refware claims refusals [--all-projects] [--json]` — every refused attempt: who, model, claim, what was tried, why
+        let list = library.refusals(project: rest.flags.contains("all-projects") ? nil : project)
+        if rest.flags.contains("json") {
+            struct Row: Encodable { var date: Date; var project: String; var claim: String; var actor: String; var actorType: String; var model: String?
+                                    var attemptedStatus: String?; var code: String; var detail: String? }
+            try printJSON(list.map { Row(date: $0.event.date, project: $0.project, claim: $0.claim, actor: $0.event.reviewer, actorType: $0.event.reviewerType.rawValue,
+                                         model: $0.event.model, attemptedStatus: $0.event.status?.rawValue, code: $0.event.reasons.first ?? "", detail: $0.event.rationale) })
+            return
+        }
+        if list.isEmpty { print("No refused attempts\(rest.flags.contains("all-projects") ? "" : " in \(project)")."); return }
+        for r in list {
+            let e = r.event
+            print("\(e.date.formatted(date: .abbreviated, time: .shortened))  \(r.project) \(r.claim)  \(e.reviewer)\(e.model.map { " [\($0)]" } ?? "")  "
+                  + "\(e.status.map { "attempted \($0.rawValue)" } ?? "attempt")  — \(e.reasons.joined(separator: ", "))")
+        }
+        let byWho = Dictionary(grouping: list) { $0.event.reviewer + ($0.event.model.map { " [\($0)]" } ?? "") }
+        print("\n\(list.count) refused attempt(s): " + byWho.map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", "))
+
     case "history":
         let index = try projectIndex(library, project)
         guard let id = rest.positionals.first, let i = index.claimIndex(id) else { throw UsageError(description: "claims history needs a claim ID") }
@@ -270,6 +297,8 @@ func claims(_ args: Arguments) async throws {
             case .flag: what = "flagged\(e.state == .resolved ? " (resolved)" : "")"
             case .comment: what = "comment"
             case .resolution: what = "resolved a flag"
+            case .refusal: what = "REFUSED\(e.status.map { " (attempted \($0.rawValue))" } ?? "")"
+            case .other: what = e.kindName ?? "other"
             }
             let who = "\(e.reviewer)\(e.reviewerType == .ai ? " [AI\(e.model.map { ", \($0)" } ?? "")]" : "")"
             var line = "  \(e.date.formatted(date: .abbreviated, time: .shortened))  \(who): \(what)"
@@ -290,7 +319,8 @@ func claims(_ args: Arguments) async throws {
         if let file = rest.options["output"] {
             let excerpt = rest.options["excerpt"] ?? text
             let ev = try library.bindOutput(project: project, claim: claim.id, file: URL(fileURLWithPath: (file as NSString).expandingTildeInPath),
-                                            excerpt: excerpt, datasets: try datasetIDIs(rest, library), by: HistoryEvent.defaultActor)
+                                            excerpt: excerpt, datasets: try datasetIDIs(rest, library), by: HistoryEvent.defaultActor,
+                                            script: companionURL(rest, "script"), summary: companionURL(rest, "summary"))
             print("  bound to \(ev.path):\(ev.line) (SHA-256 \(ev.sha256.prefix(12))…)")
         }
         try library.save(to: url)
@@ -304,11 +334,36 @@ func claims(_ args: Arguments) async throws {
         }
         let claimID = rest.positionals[0]
         let file = URL(fileURLWithPath: (rest.positionals[1] as NSString).expandingTildeInPath)
-        let ev = try library.bindOutput(project: project, claim: claimID, file: file, excerpt: excerpt, datasets: try datasetIDIs(rest, library), by: HistoryEvent.defaultActor)
+        let ev = try library.bindOutput(project: project, claim: claimID, file: file, excerpt: excerpt, datasets: try datasetIDIs(rest, library), by: HistoryEvent.defaultActor,
+                                        script: companionURL(rest, "script"), summary: companionURL(rest, "summary"))
         try library.save(to: url)
         History.record(HistoryEvent(kind: .claimEdited, project: project, title: "\(claimID) ← output \(ev.path):\(ev.line) “\(ev.excerpt.prefix(60))”",
                                     idis: ev.datasets, source: ev.path), forLibraryAt: url)
         print("Bound \(claimID) to \(ev.path), line \(ev.line) (SHA-256 \(ev.sha256.prefix(12))…). If a rerun changes the file and this text is gone, `refware recheck` marks it stale.")
+        for f in ev.companions ?? [] { print("  \(f.role): \(f.path) (SHA-256 \(f.sha256.prefix(12))…) — a later change is reported by `refware recheck`") }
+        print("A person can now mark it a verified result: refware claims set \(claimID) --status verified-result")
+
+    case "relabel":
+        // `refware claims relabel --from self-citation --to verified-result` — a person's bulk judgment
+        guard let from = rest.options["from"].flatMap(ClaimStatus.init(rawValue:)), let to = rest.options["to"].flatMap(ClaimStatus.init(rawValue:)) else {
+            throw UsageError(description: "usage: refware claims relabel --from STATUS --to STATUS [--project P]   (a person's judgment; statuses: \(ClaimStatus.allCases.map(\.rawValue).joined(separator: ", ")))")
+        }
+        let me = currentReviewer()
+        guard me.type == .human else { throw UsageError(description: "relabelling claims is a person's judgment, not an agent's — propose each with `claims set` instead") }
+        let index = try projectIndex(library, project)
+        var done: [String] = [], skipped: [String] = []
+        for c in index.claims where c.status == from {
+            do {
+                try library.judge(project: project, claim: c.id, status: to, by: me, rationale: "Relabelled from \(from.rawValue).")
+                done.append(c.id)
+            } catch { skipped.append("\(c.id) (\(error))") }
+        }
+        try library.save(to: url)
+        if !done.isEmpty {
+            History.record(HistoryEvent(kind: .claimReviewed, project: project, title: "\(done.joined(separator: ", ")) → \(to.rawValue) (relabelled from \(from.rawValue))"), forLibraryAt: url)
+        }
+        print("Relabelled \(done.count) claim(s) \(from.rawValue) → \(to.rawValue)\(done.isEmpty ? "" : ": " + done.joined(separator: ", ")).")
+        for s in skipped { print("  kept: \(s)") }
 
     case "import-notes":
         guard let path = rest.positionals.first else { throw UsageError(description: "claims import-notes needs your edited claims .md file") }
@@ -351,7 +406,9 @@ func claims(_ args: Arguments) async throws {
             guard let n = Int(pick), all.indices.contains(n - 1) else { throw UsageError(description: "--record needs a number from the list") }
             let (id, p, pages) = all[n - 1]
             let sha = library[id]?.fileName.flatMap { Library.sha256(of: pdfDir.appendingPathComponent($0)) }
-            let record = try library.addQuote(project: project, reference: id, text: p.text, claim: claim.id, pdfPages: pages, pdfSHA256: sha)
+            let record = try loggingRefusals(&library, url: url, project: project, claim: claim.id, attempted: nil, action: "record quote from IDI \(id)", detail: p.text) {
+            try $0.addQuote(project: project, reference: id, text: p.text, claim: claim.id, pdfPages: pages, pdfSHA256: sha)
+        }
             try library.save(to: url)
             History.record(HistoryEvent(kind: .quoteVerified, project: project, title: "\(record.tag), p. \(record.page ?? 0) → \(claim.id)",
                                         idis: [id], quoteTags: [record.tag]), forLibraryAt: url)
@@ -449,6 +506,34 @@ func pdf(_ args: Arguments) async throws {
         History.record(HistoryEvent(kind: .pdfAdded, title: "PDFs/\(r.name)", idis: [id], source: source.path), forLibraryAt: url)
         print("[IDI \(id)] attached as PDFs/\(r.name)\(r.replaced.map { " — previous PDF kept as PDFs/merged/\($0)" } ?? "")")
 
+    case "import":
+        // `refware pdf import a.pdf b.pdf folder/ --project UEF-2609 [--subproject S]`
+        guard let project = rest.options["project"] ?? RefWareConfig.load().project, !rest.positionals.isEmpty else {
+            throw UsageError(description: "usage: refware pdf import <file.pdf|folder>… --project UEF-XXXX [--subproject S]")
+        }
+        if library.projects[project] == nil { throw ProjectEditError.unknownProject(project) }
+        var files: [URL] = []
+        for raw in rest.positionals {
+            let u = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir) else { print("  \(raw): no such file"); continue }
+            if isDir.boolValue {
+                let inside = (try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? []
+                files += inside.filter { $0.pathExtension.lowercased() == "pdf" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            } else { files.append(u) }
+        }
+        let mailto = rest.options["mailto"] ?? ProcessInfo.processInfo.environment["REFWARE_MAILTO"] ?? RefWareConfig.load().mailto
+        let http = URLSessionHTTPClient()
+        let items = await PDFImport(cascade: SearchCascade(crossref: CrossrefClient(http: http, mailto: mailto), http: http))
+            .run(files, project: project, subproject: rest.options["subproject"], library: &library, pdfDirectory: dir)
+        try library.save(to: url)
+        let ids = items.compactMap { i -> IDI? in
+            switch i.outcome { case .added(let id, _), .placeholder(let id), .existing(let id, _): id; case .failed: nil }
+        }
+        History.record(HistoryEvent(kind: .pdfAdded, project: project, subproject: rest.options["subproject"],
+                                    title: "\(ids.count) PDF(s) imported into \(project)\(rest.options["subproject"].map { " › \($0)" } ?? "")", idis: ids), forLibraryAt: url)
+        for i in items { print("  " + i.summary + (i.evidence.map { "  [\($0)]" } ?? "")) }
+
     case "orphans":
         let files = library.unattachedPDFs(in: dir)
         if files.isEmpty { print("No unattached PDFs.") }
@@ -487,7 +572,9 @@ func quote(_ args: Arguments) throws {
     case "add":
         let project = try requireProject(rest)
         let sha = Library.sha256(of: Library.pdfDirectory(forLibraryAt: url).appendingPathComponent(file))
-        let record = try library.addQuote(project: project, reference: id, text: text, claim: rest.options["claim"], pdfPages: pages, pdfSHA256: sha)
+        let record = try loggingRefusals(&library, url: url, project: project, claim: rest.options["claim"], attempted: nil, action: "record quote from IDI \(id)", detail: text) {
+            try $0.addQuote(project: project, reference: id, text: text, claim: rest.options["claim"], pdfPages: pages, pdfSHA256: sha)
+        }
         if let sub = record.submitted { print("  Stored the PDF's own wording: “\(record.text)” (you typed “\(sub)”)") }
         try library.save(to: url)
         History.record(HistoryEvent(kind: .quoteVerified, project: project, title: "\(record.tag), p. \(record.page ?? 0)" + (rest.options["claim"].map { " → \($0)" } ?? ""),
@@ -524,5 +611,44 @@ func datasetIDIs(_ args: Arguments, _ library: Library) throws -> [IDI] {
         if let n = Int(t) { return n }
         guard let ref = library.dataset(forAccession: t) else { throw UsageError(description: "no dataset record for \(t) — add it with `refware dataset add \(t)`") }
         return ref.id
+    }
+}
+
+/// `--script FILE` / `--summary FILE` for a bound output.
+func companionURL(_ args: Arguments, _ key: String) -> URL? {
+    args.options[key].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+}
+
+/// A refused attempt, already recorded on the claim and in the history.
+struct RefusedError: Error, CustomStringConvertible {
+    var underlying: Error
+    var claim: String
+    var logged: Bool
+    var description: String {
+        "\(underlying)\n(This refused attempt is recorded\(logged ? " in \(claim)'s review history and" : "") in the library history.)"
+    }
+}
+
+/// Runs a claim action. If RefWare refuses it as more than the evidence allows (or an approval the
+/// project doesn't permit), the attempt is recorded — on the claim and in the history, with actor,
+/// model, claim and attempted status — before the refusal is reported. Other errors pass through.
+func loggingRefusals<T>(_ library: inout Library, url: URL, project: String, claim: String?, attempted: ClaimStatus?,
+                        action: String, detail: String? = nil, _ body: (inout Library) throws -> T) throws -> T {
+    do {
+        return try body(&library)
+    } catch {
+        guard let code = Refusal.code(for: error), let claim else { throw error }
+        let who = currentReviewer()
+        // Record on a fresh copy, so nothing half-done by the refused action is saved.
+        var fresh = (try? Library.load(from: url)) ?? library
+        var logged = false
+        if fresh.recordRefusal(project: project, claim: claim, by: who, attempted: attempted, action: action, code: code,
+                               message: "\(error)", detail: detail) {
+            logged = (try? fresh.save(to: url)) != nil
+        }
+        History.record(HistoryEvent(kind: .refusal, project: project,
+                                    title: "Refused: \(claim) — \(action)\(attempted.map { " (\($0.rawValue))" } ?? "") by \(who.name)\(who.model.map { " [\($0)]" } ?? "") — \(code)"),
+                       forLibraryAt: url)
+        throw RefusedError(underlying: error, claim: claim, logged: logged)
     }
 }

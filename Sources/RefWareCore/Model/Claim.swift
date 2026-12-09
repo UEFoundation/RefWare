@@ -92,6 +92,10 @@ public enum ClaimStatus: String, Codable, CaseIterable, Sendable {
     case unreviewed
     /// A verified quote from a linked source supports the claim. Requires ≥ 1 quote.
     case supported
+    /// The claim is the project's own computed result, bound to the output that produced it
+    /// (the exact figure in the file, fingerprinted), with its script and summary where given.
+    /// Requires ≥ 1 current bound output (`claims output`).
+    case verifiedResult = "verified-result"
     /// The source is real but the claim goes beyond what it says.
     case overstated
     /// The source is real but does not support the claim.

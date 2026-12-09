@@ -8,6 +8,7 @@ public enum EvidenceError: Error, CustomStringConvertible, Equatable {
     case quoteTooShort
     case referenceNotLinkedToClaim(IDI, claim: String)
     case statusNeedsQuote(String)
+    case statusNeedsOutput(String)
     case notAPDF(String)
 
     public var description: String {
@@ -23,6 +24,7 @@ public enum EvidenceError: Error, CustomStringConvertible, Equatable {
         case .referenceNotLinkedToClaim(let id, let claim):
             "IDI \(id) is not among \(claim)'s sources — link it with `claims link` first if it really is the source"
         case .statusNeedsQuote(let claim): "\(claim) can't be marked supported without at least one current verified quote from its sources, or a current analysis-output excerpt (`claims output`) — stale ones (from a replaced PDF or a rerun) don't count until re-verified"
+        case .statusNeedsOutput(let claim): "\(claim) can't be marked a verified result without a current bound output — bind the exact figure from the output file first (`claims output \(claim) <file> --text \"…\" [--script …] [--summary …]`); a stale one (the file changed and the figure is gone) doesn't count until it's rebound"
         case .notAPDF(let what): "\(what) is not a PDF"
         }
     }
@@ -111,11 +113,19 @@ extension Library {
         guard var index = projects[project] else { throw EvidenceError.unknownProject(project) }
         guard let c = index.claimIndex(claimID) else { throw EvidenceError.unknownClaim(claimID) }
         if status == .supported { try checkSupportable(project: project, claim: claimID) }
+        if status == .verifiedResult { try checkVerifiedResult(project: project, claim: claimID) }
         index.claims[c].status = status
         if let note { index.claims[c].note = note.isEmpty ? nil : note }
         index.claims[c].reviewedBy = reviewer ?? HistoryEvent.defaultActor
         index.claims[c].reviewedOn = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         projects[project] = index
+    }
+
+    /// "Verified result" needs a current bound output: the figure, still in its file.
+    public func checkVerifiedResult(project: String, claim claimID: String) throws {
+        guard let index = projects[project] else { throw EvidenceError.unknownProject(project) }
+        guard let c = index.claimIndex(claimID) else { throw EvidenceError.unknownClaim(claimID) }
+        guard (index.claims[c].outputs ?? []).contains(where: \.isCurrent) else { throw EvidenceError.statusNeedsOutput(index.claims[c].id) }
     }
 
     /// "Supported" needs a current verified quote from one of the claim's own sources.
@@ -220,11 +230,17 @@ extension Library {
         return result
     }
 
-    /// Supported claims whose quotes are all stale (any project).
+    /// Supported claims whose quotes are all stale, and verified results whose outputs are all stale (any project).
     public func claimsNeedingRevalidation() -> [(project: String, claim: Claim)] {
         projects.flatMap { name, index in
             index.claims.filter { c in
-                c.status == .supported && !c.quotes.compactMap(index.quote(tag:)).contains { $0.isCurrent && c.references.contains($0.reference) }
+                switch c.status {
+                case .supported:
+                    !c.quotes.compactMap(index.quote(tag:)).contains { $0.isCurrent && c.references.contains($0.reference) }
+                        && !(c.outputs ?? []).contains(where: \.isCurrent)
+                case .verifiedResult: !(c.outputs ?? []).contains(where: \.isCurrent)
+                default: false
+                }
             }.map { (name, $0) }
         }
     }

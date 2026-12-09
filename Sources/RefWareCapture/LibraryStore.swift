@@ -45,7 +45,7 @@ final class LibraryStore: ObservableObject {
     var subprojects: [String] { project.flatMap { library.projects[$0]?.subprojects } ?? [] }
 
     func reload() {
-        if let l = try? Library.load(from: libURL) { library = l }
+        do { library = try Library.load(from: libURL) } catch { if FileManager.default.fileExists(atPath: libURL.path) { message = Self.explain(error) } }
         history = History.load(forLibraryAt: libURL)
         stamps = (modified(libURL), modified(History.url(forLibraryAt: libURL)))
         if let p = project, library.projects[p] == nil { project = library.projects.keys.sorted().first }
@@ -127,10 +127,30 @@ final class LibraryStore: ObservableObject {
             message = note
             return true
         } catch {
-            message = "\(error)"
+            message = LibraryStore.explain(error)
             reload()
             return false
         }
+    }
+
+    /// When this copy of the app started.
+    static let launched = Date()
+
+    /// The app on disk was replaced (updated) after this window opened: it's still running the old code.
+    static var updatedSinceLaunch: Bool {
+        guard let exe = Bundle.main.executableURL,
+              let modified = (try? FileManager.default.attributesOfItem(atPath: exe.path))?[.modificationDate] as? Date else { return false }
+        return modified > launched.addingTimeInterval(5)
+    }
+
+    /// An error in words. A library this build can't read is almost always one saved by a newer RefWare
+    /// (an agent's CLI, or this app after an update it hasn't been restarted for).
+    static func explain(_ error: Error) -> String {
+        guard error is DecodingError else { return "\(error)" }
+        if updatedSinceLaunch {
+            return "RefWare was updated since this window opened, and the library now holds entries only the new version reads. Quit RefWare (⌘Q) and reopen it, then try again — nothing was changed."
+        }
+        return "This library was saved by a newer version of RefWare than this one, so this copy can't read it. Update RefWare (github.com/UEFoundation/RefWare/releases/latest), then try again — nothing was changed. (\(error))"
     }
 
     func record(_ e: HistoryEvent) {
@@ -160,7 +180,7 @@ final class LibraryStore: ObservableObject {
                 record(HistoryEvent(kind: .freeze, title: "Unfrozen by \(reviewer)"))
                 message = "Library unfrozen."
             }
-        } catch { message = "\(error)" }
+        } catch { message = LibraryStore.explain(error) }
         reload()
     }
 }

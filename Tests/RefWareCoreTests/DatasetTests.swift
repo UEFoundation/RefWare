@@ -307,3 +307,22 @@ private func row(_ run: String, study: String, sample: String, alias: String, re
         #expect(!m.contains { $0.contains("GSE316107") && $0.contains("text says") })   // 42 samples matches
     }
 }
+
+@Suite struct DatasetPaperLinkTests {
+    @Test func datasetsAndPapersStaySeparateRecordsWithALink() throws {
+        var lib = Library()
+        try lib.add(Reference(id: 1, authors: [Author(family: "Mehta", given: "S.")], year: 2020, title: "Kisumu couples", doi: "10.1/x"))
+        var ds = Reference(id: 2, authors: [], year: 2019, title: "Human associated vaginal and penile microbiome")
+        ds.dataset = DatasetInfo(accession: "PRJNA516684", kind: .bioproject, repository: "NCBI")
+        try lib.add(ds)
+        try lib.linkDataset(2, toPaper: 1, link: .confirmed, mentionedBy: ["10.1/x"])
+        #expect(lib.datasets(fromPaper: 1).map(\.id) == [2])
+        #expect(lib[2]?.dataset?.papers == [1] && lib[2]?.dataset?.paperLink == .confirmed)
+        #expect(lib[1]?.dataset == nil && lib[1]?.title == "Kisumu couples") // the paper is untouched
+        try lib.linkDataset(2, toPaper: 1, link: .confirmed, mentionedBy: ["10.1/x"]) // idempotent
+        #expect(lib[2]?.dataset?.papers == [1])
+        #expect(throws: DatasetError.self) { try lib.linkDataset(1, toPaper: 2, link: .unconfirmed, mentionedBy: []) } // a paper isn't a dataset
+        try lib.unlinkDataset(2, fromPaper: 1)
+        #expect(lib.datasets(fromPaper: 1).isEmpty && lib[2]?.dataset?.paperLink == nil)
+    }
+}

@@ -238,3 +238,43 @@ public struct DatasetAdder: Sendable {
         return out
     }
 }
+
+// MARK: Datasets ↔ papers (linked, never merged)
+
+extension Library {
+    /// Datasets that list this paper as their source.
+    public func datasets(fromPaper paper: IDI) -> [Reference] {
+        let id = canonical(paper)
+        return datasets.filter { $0.dataset!.papers.map(canonical).contains(id) }
+    }
+
+    /// Links a dataset record to the paper it comes from — two records, one link. Whether the link is
+    /// confirmed is checked against the literature index: does any indexed full text citing the accession
+    /// belong to this paper? Returns what the index said, for the message.
+    public static func checkPaperLink(_ d: DatasetInfo, paper: Reference, client: ArchiveClient) async -> (link: DatasetInfo.PaperLink, mentionedBy: [String], others: [ArchiveClient.Paper]) {
+        var mentioning: [ArchiveClient.Paper] = []
+        for a in d.allAccessions.prefix(3) { mentioning += (try? await client.papers(citing: a)) ?? [] }
+        let dois = Array(Set(d.mentionedBy + mentioning.compactMap { $0.doi?.lowercased() })).sorted()
+        if let doi = paper.doi?.lowercased(), dois.contains(doi) { return (.confirmed, dois, mentioning) }
+        return (dois.isEmpty ? .unconfirmed : .otherPapers, dois, mentioning)
+    }
+
+    public mutating func linkDataset(_ dataset: IDI, toPaper paper: IDI, link: DatasetInfo.PaperLink, mentionedBy: [String]) throws {
+        guard var ref = self[dataset], var d = ref.dataset else { throw DatasetError.notADataset(dataset) }
+        guard self[paper] != nil else { throw LibraryError.unknownIDI(paper) }
+        let p = canonical(paper)
+        if !d.papers.contains(p) { d.papers.append(p) }
+        d.mentionedBy = mentionedBy
+        d.paperLink = link
+        ref.dataset = d
+        try update(ref)
+    }
+
+    public mutating func unlinkDataset(_ dataset: IDI, fromPaper paper: IDI) throws {
+        guard var ref = self[dataset], var d = ref.dataset else { throw DatasetError.notADataset(dataset) }
+        d.papers.removeAll { canonical($0) == canonical(paper) }
+        if d.papers.isEmpty { d.paperLink = nil }
+        ref.dataset = d
+        try update(ref)
+    }
+}

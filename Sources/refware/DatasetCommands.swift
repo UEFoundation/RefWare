@@ -203,29 +203,28 @@ func dataset(_ args: Arguments) async throws {
             if cw.rows.count > 20 { print("… \(cw.rows.count - 20) more (-o crosswalk.tsv)") }
         }
 
-    case "link":
-        var ref = try datasetRecord(rest.positionals.first, library)
-        guard let raw = rest.options["paper"], let paper = Int(raw), let p = library[paper] else { throw UsageError(description: "usage: refware dataset link <IDI|ACC> --paper IDI") }
-        var d = ref.dataset!
-        if !d.papers.contains(paper) { d.papers.append(paper) }
-        var mentioning: [ArchiveClient.Paper] = []
-        for a in d.allAccessions.prefix(3) { mentioning += (try? await client.papers(citing: a)) ?? [] }
-        d.mentionedBy = Array(Set(d.mentionedBy + mentioning.compactMap { $0.doi?.lowercased() })).sorted()
-        if let doi = p.doi?.lowercased(), d.mentionedBy.contains(doi) {
-            d.paperLink = .confirmed
-            print("Confirmed: IDI \(paper)'s full text cites \(d.accession).")
-        } else if !d.mentionedBy.isEmpty {
-            d.paperLink = .otherPapers
-            print("⚠︎ IDI \(paper) isn't among the papers indexed as citing \(d.accession):")
-            for m in mentioning.prefix(5) { print("   - \(m.authors.prefix(50)) (\(m.year ?? "n.d.")) \(m.title)") }
-        } else {
-            d.paperLink = .unconfirmed
-            print("No indexed paper cites \(d.accession); the link is recorded as stated, not confirmed.")
+    case "link", "unlink":
+        let ref = try datasetRecord(rest.positionals.first, library)
+        guard let raw = rest.options["paper"], let paper = Int(raw), let p = library[paper] else { throw UsageError(description: "usage: refware dataset \(sub) <IDI|ACC> --paper IDI") }
+        let acc = ref.dataset!.accession
+        if sub == "unlink" {
+            try library.unlinkDataset(ref.id, fromPaper: paper)
+            try library.save(to: libURL)
+            History.record(HistoryEvent(kind: .recordUpdated, title: "Dataset \(acc) unlinked from IDI \(paper)", idis: [ref.id, paper]), forLibraryAt: libURL)
+            print("Unlinked \(acc) from IDI \(paper).")
+            return
         }
-        ref.dataset = d
-        try library.update(ref)
+        let check = await Library.checkPaperLink(ref.dataset!, paper: p, client: client)
+        try library.linkDataset(ref.id, toPaper: paper, link: check.link, mentionedBy: check.mentionedBy)
+        switch check.link {
+        case .confirmed: print("Confirmed: IDI \(paper)'s full text cites \(acc).")
+        case .otherPapers:
+            print("⚠︎ IDI \(paper) isn't among the papers indexed as citing \(acc):")
+            for m in check.others.prefix(5) { print("   - \(m.authors.prefix(50)) (\(m.year ?? "n.d.")) \(m.title)") }
+        case .unconfirmed: print("No indexed paper cites \(acc); the link is recorded as stated, not confirmed.")
+        }
         try library.save(to: libURL)
-        History.record(HistoryEvent(kind: .recordUpdated, title: "Dataset \(d.accession) linked to IDI \(paper) (\(d.paperLink!.rawValue))", idis: [ref.id, paper]), forLibraryAt: libURL)
+        History.record(HistoryEvent(kind: .recordUpdated, title: "Dataset \(acc) linked to IDI \(paper) (\(check.link.rawValue))", idis: [ref.id, paper]), forLibraryAt: libURL)
 
     case "table":
         let project = rest.options["project"] ?? (rest.flags.contains("all") ? nil : RefWareConfig.load().project)
@@ -233,7 +232,7 @@ func dataset(_ args: Arguments) async throws {
         try writeOrPrint(md ? DatasetTable.markdown(library, project: project) : DatasetTable.tsv(library, project: project), rest)
 
     default:
-        throw UsageError(description: "unknown dataset subcommand \"\(sub)\" (add, list, show, runs, diff, key, keys, link, table)")
+        throw UsageError(description: "unknown dataset subcommand \"\(sub)\" (add, list, show, runs, diff, key, keys, link, unlink, table)")
     }
 }
 

@@ -12,7 +12,7 @@ public struct ClaimsReport: Sendable {
         self.project = project
     }
 
-    static let sectionOrder: [ClaimStatus] = [.supported, .overstated, .unreviewed, .unsupported, .sourceNotFound, .selfCitation]
+    static let sectionOrder: [ClaimStatus] = [.supported, .verifiedResult, .overstated, .unreviewed, .unsupported, .sourceNotFound, .selfCitation]
 
     public func markdown(generated: Date = Date()) -> String {
         guard let index = library.projects[project] else { return "# \(project)\n\nNo claims recorded.\n" }
@@ -33,10 +33,31 @@ public struct ClaimsReport: Sendable {
             let n = claims.filter { $0.status == status }.count
             if n > 0 { out.append("| \(Self.label(status)) | \(n) |") }
         }
+        let pending = claims.filter { !$0.pendingProposals.isEmpty }.count
+        let refused = claims.flatMap(\.refusals)
+        let crossAccepted = claims.filter { $0.reviews.contains { $0.reasons.contains(ReviewEvent.crossModelReason) && $0.state == .final } }.count
+        if pending > 0 || !refused.isEmpty || crossAccepted > 0 {
+            out.append("")
+            out.append("| Review activity | |")
+            out.append("|---|---|")
+            if pending > 0 { out.append("| Claims with a pending proposal | \(pending) |") }
+            if !refused.isEmpty {
+                let byWho = Dictionary(grouping: refused) { Self.who($0) }.map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", ")
+                out.append("| Refused attempts | \(refused.count) (\(byWho)) |")
+            }
+            if crossAccepted > 0 { out.append("| Accepted by another model (test condition) | \(crossAccepted) |") }
+        }
+        if index.crossModelAcceptance == true {
+            out.append("")
+            out.append("> **Test condition — cross-model acceptance is on.** An AI may accept a proposal made by a different model; those acceptances are marked below.")
+        }
         out.append("")
         out.append("""
-        **How to read this.** Only **Supported** claims are ready to draft from: each has at least one quote that RefWare \
-        found word-for-word in the source PDF (tag `IDI #-Q#`; page = PDF page, line = text line on that page). Whether \
+        **How to read this.** Only **Supported** and **Verified Result** claims are ready to draft from. Each Supported \
+        claim has at least one quote that RefWare found word-for-word in the source PDF (tag `IDI #-Q#`; page = PDF page, \
+        line = text line on that page). Each Verified Result is the project's own computed result: its exact figure was \
+        found in the output file that produced it (fingerprinted, with the script and summary where bound), and \
+        `refware recheck` flags it if a rerun changes that. Whether \
         a quote *supports* its claim is an editorial judgment recorded by the project lead. Cite in the manuscript with \
         `[IDI #]` or `[IDI #, p. N]`; RefWare expands these to (Author, Year) and builds the reference list.
         """)
@@ -132,9 +153,25 @@ public struct ClaimsReport: Sendable {
             for o in outs {
                 let state = o.isCurrent ? "current" : "⚠️ STALE — \(o.staleReason ?? "file changed")"
                 lines.append("  - `\(o.path)`, line \(o.line): \u{201C}\(o.excerpt)\u{201D} (\(state); bound \(o.boundOn.formatted(date: .abbreviated, time: .shortened))\(o.by.map { " by \($0)" } ?? ""))")
+                for f in o.companions ?? [] {
+                    let changed = f.hasChanged() ? " — ⚠️ changed since it was bound; rerun and rebind" : ""
+                    lines.append("    - \(f.role.capitalized): `\(f.path)` (SHA-256 \(f.sha256.prefix(12))…)\(changed)")
+                }
             }
         }
         for w in Self.unique(warnings) { lines.append("- ⚠️ \(w)") }
+        for p in claim.pendingProposals {
+            lines.append("- **Proposed:** \(Self.label(p.status ?? .unreviewed).lowercased()) (by \(Self.who(p)), \(Self.day(p.date)))"
+                         + (p.reasons.isEmpty ? "" : " [\(p.reasons.joined(separator: ", "))]")
+                         + (p.rationale.map { " — \(Self.oneLine($0))" } ?? ""))
+        }
+        if let a = claim.reviews.last(where: { $0.kind == .judgment && $0.state == .final && $0.reasons.contains(ReviewEvent.crossModelReason) }) {
+            let proposer = a.responds.flatMap { r in claim.reviews.first { $0.id == r } }
+            lines.append("- **Accepted by another model (test condition):** \(Self.who(a)) accepted \(proposer.map { Self.who($0) + "'s" } ?? "a") proposal of \(Self.label(a.status ?? .unreviewed).lowercased()), \(Self.day(a.date))")
+        }
+        for r in claim.refusals {
+            lines.append("- **Refused:** \(Self.who(r)) tried to \(Self.attempt(r)) — \(r.reasons.joined(separator: ", ")), \(Self.day(r.date))")
+        }
         if let who = claim.reviewedBy, claim.status != .unreviewed {
             lines.append("- **Reviewed by:** \(who)" + (claim.reviewedOn.map { " on \($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""))
         }
@@ -157,10 +194,33 @@ public struct ClaimsReport: Sendable {
         return " [📥 capture](refware://capture?url=\(enc)&project=\(project)&claim=\(claim))"
     }
 
+    /// "Grok (grok-5)", "SMH".
+    static func who(_ e: ReviewEvent) -> String { e.reviewer + (e.model.map { " (\($0))" } ?? "") }
+    /// What a refused attempt tried, in words: "mark it supported", "accept Grok's proposal (supported)", "record a quote from IDI 12".
+    static func attempt(_ r: ReviewEvent) -> String {
+        let action = r.rationale.flatMap { t -> String? in
+            guard t.hasPrefix("Refused — "), let colon = t.range(of: ": ") else { return nil }
+            return String(t[t.index(t.startIndex, offsetBy: "Refused — ".count)..<colon.lowerBound])
+        }
+        let status = r.status.map { Self.label($0).lowercased() }
+        switch action {
+        case let a? where a.hasPrefix("set status"): return "mark it \(status ?? String(a.dropFirst("set status ".count)))"
+        case let a? where a.hasPrefix("accept"): return a + (status.map { " (\($0))" } ?? "")
+        case let a?: return a
+        case nil: return status.map { "mark it \($0)" } ?? "act on it"
+        }
+    }
+    static func day(_ d: Date) -> String { d.formatted(date: .abbreviated, time: .shortened) }
+    static func oneLine(_ s: String) -> String {
+        let flat = s.replacingOccurrences(of: "\n", with: " ")
+        return flat.count > 240 ? String(flat.prefix(240)) + "…" : flat
+    }
+
     static func label(_ s: ClaimStatus) -> String {
         switch s {
         case .unreviewed: "Unreviewed"
         case .supported: "Supported"
+        case .verifiedResult: "Verified Result"
         case .overstated: "Overstated"
         case .unsupported: "Unsupported by Source"
         case .sourceNotFound: "Source Not Found"

@@ -25,6 +25,32 @@ struct ClaimsView: View {
         case .stale: return fromHere.filter { $0.quotes.contains { index?.quote(tag: $0)?.staleSince != nil } }
         }
     }
+    /// Self-citation claims that are really computed results: each has a current bound output.
+    var relabelable: [Claim] {
+        (store.project.flatMap { store.library.projects[$0]?.claims } ?? []).filter { $0.status == .selfCitation && ($0.outputs ?? []).contains(where: \.isCurrent) }
+    }
+
+    func relabel() {
+        guard let project = store.project else { return }
+        let ids = relabelable.map(\.id)
+        let a = NSAlert()
+        a.messageText = "Mark \(ids.count) claim\(ids.count == 1 ? "" : "s") Verified result?"
+        a.informativeText = "\(ids.joined(separator: ", ")) are marked Self-citation and each is bound to a current output file. They become Verified result, recorded as your judgment; the earlier judgments stay in each claim's review history."
+        a.addButton(withTitle: "Mark Verified result")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let me = Reviewer(name: store.reviewer, type: .human)
+        if store.mutate({ lib in
+            for id in ids {
+                try lib.judge(project: project, claim: id, status: .verifiedResult, by: me,
+                              rationale: "Relabelled from Self-citation: a computed result, bound to its output.")
+            }
+            return "\(ids.count) claim\(ids.count == 1 ? "" : "s") marked Verified result: \(ids.joined(separator: ", "))."
+        }) {
+            store.record(HistoryEvent(kind: .claimReviewed, project: project, title: "\(ids.joined(separator: ", ")) → verified-result (relabelled from self-citation)"))
+        }
+    }
+
     var files: [String] {
         let all = store.project.flatMap { store.library.projects[$0]?.claims } ?? []
         var seen = Set<String>()
@@ -44,6 +70,13 @@ struct ClaimsView: View {
                 }
                 .padding(8)
                 List(claims, id: \.id, selection: $selection) { c in ClaimRow(claim: c) }
+                if !relabelable.isEmpty {
+                    Button { relabel() } label: {
+                        Label("\(relabelable.count) self-citation claim\(relabelable.count == 1 ? " is a computed result" : "s are computed results") bound to output — mark \(relabelable.count == 1 ? "it" : "them") Verified result…", systemImage: "function")
+                            .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered).tint(.verifiedResult).padding(8)
+                }
             }
             .navigationSplitViewColumnWidth(min: 300, ideal: 360)
         } detail: {
@@ -95,6 +128,7 @@ struct ClaimRow: View {
     var icon: String {
         switch claim.status {
         case .supported: "checkmark.circle.fill"
+        case .verifiedResult: "function"
         case .overstated, .unsupported: "exclamationmark.circle.fill"
         case .sourceNotFound, .selfCitation: "questionmark.circle.fill"
         case .dropped: "minus.circle"
@@ -104,6 +138,7 @@ struct ClaimRow: View {
     var color: Color {
         switch claim.status {
         case .supported: .green
+        case .verifiedResult: .verifiedResult
         case .overstated, .unsupported: .orange
         case .sourceNotFound, .selfCitation: .red
         default: .secondary
@@ -144,6 +179,7 @@ struct ClaimDetail: View {
                 sources
                 evidence
                 recorded
+                computedFrom
                 judgment
                 reviewTrail
             }
@@ -316,8 +352,8 @@ struct ClaimDetail: View {
                 }
                 TextField("Note (e.g. “source says organizations, not pilots”)", text: $note, axis: .vertical)
                 HStack {
-                    if status == .supported && claim.quotes.isEmpty {
-                        Text("Record a supporting quote first — Supported needs one.").font(.caption).foregroundStyle(.orange)
+                    if let b = blocker {
+                        Text(b).font(.caption).foregroundStyle(.orange)
                     } else if let e = saveError {
                         Label(e, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).lineLimit(3)
                     } else if let t = saved, !changed {
@@ -328,10 +364,77 @@ struct ClaimDetail: View {
                     Spacer()
                     Button("Save") { save() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!changed || (status == .supported && claim.quotes.isEmpty))
+                        .disabled(!changed || blocker != nil)
                 }
             }
         }
+    }
+
+    /// Why the chosen status can't be saved yet, if it can't.
+    var blocker: String? {
+        let outputs = (claim.outputs ?? []).contains(where: \.isCurrent)
+        let index = store.library.projects[project]
+        let quotes = claim.quotes.compactMap { index?.quote(tag: $0) }.contains { $0.isCurrent && claim.references.contains($0.reference) }
+        switch status {
+        case .supported where !quotes && !outputs: return "Record a supporting quote first — Supported needs one."
+        case .verifiedResult where !outputs:
+            return (claim.outputs ?? []).isEmpty
+                ? "Bind the result to its output file first — Verified result needs the exact figure from the output (refware claims output)."
+                : "Its output changed and the figure is gone — rerun, then rebind it."
+        default: return nil
+        }
+    }
+
+    // MARK: Computed results
+
+    @ViewBuilder var computedFrom: some View {
+        if let outs = claim.outputs, !outs.isEmpty {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(outs.enumerated()), id: \.offset) { _, o in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text").foregroundStyle(Color.verifiedResult)
+                                Text("\((o.path as NSString).lastPathComponent), line \(o.line)").font(.caption.bold())
+                                if o.isCurrent {
+                                    Text("figure found in the file").font(.caption2).foregroundStyle(.secondary)
+                                } else {
+                                    Label("stale — \(o.staleReason ?? "the file changed")", systemImage: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                                }
+                                Spacer()
+                                fileButtons(o.fileURL)
+                            }
+                            Text("“\(o.excerpt)”").font(.callout.monospaced()).textSelection(.enabled)
+                            ForEach(o.companions ?? [], id: \.path) { f in
+                                HStack(spacing: 6) {
+                                    Image(systemName: f.role == "script" ? "chevron.left.forwardslash.chevron.right" : "doc.richtext").frame(width: 16).foregroundStyle(.secondary)
+                                    Text("\(f.role.capitalized): \((f.path as NSString).lastPathComponent)").font(.caption)
+                                    if f.hasChanged() {
+                                        Label("changed since it was bound — rerun and rebind", systemImage: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                                    }
+                                    Spacer()
+                                    fileButtons(f.fileURL)
+                                }
+                            }
+                            Text("Bound \(o.boundOn.formatted(date: .abbreviated, time: .shortened))\(o.by.map { " by \($0)" } ?? "") · SHA-256 \(o.sha256.prefix(12))…")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Label("Computed from", systemImage: "function").foregroundStyle(Color.verifiedResult)
+            }
+        }
+    }
+
+    func fileButtons(_ url: URL) -> some View {
+        HStack(spacing: 4) {
+            Button("Open") { NSWorkspace.shared.open(url) }
+            Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }.help("Show in Finder")
+        }
+        .controlSize(.small)
+        .disabled(!FileManager.default.fileExists(atPath: url.path))
     }
 
     /// Differs from what's stored.
@@ -398,6 +501,8 @@ struct ClaimDetail: View {
         case .flag: ("flag.fill", e.state == .open ? .orange : .secondary, e.state == .open ? "questioned" : "questioned (resolved)")
         case .comment: ("text.bubble", .secondary, "commented")
         case .resolution: ("flag.slash", .green, "resolved a flag")
+        case .refusal: ("hand.raised.fill", .red, "was refused\(e.status.map { " — attempted \(label($0))" } ?? "")")
+        case .other: ("questionmark.circle", .secondary, "\(e.kindName ?? "other") (from a newer RefWare)")
         }
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon).foregroundStyle(color).frame(width: 16)
@@ -429,6 +534,7 @@ struct ClaimDetail: View {
         switch s {
         case .unreviewed: "Unreviewed"
         case .supported: "Supported"
+        case .verifiedResult: "Verified result"
         case .overstated: "Overstated"
         case .unsupported: "Unsupported by source"
         case .sourceNotFound: "Source not found"
@@ -465,4 +571,13 @@ enum ClaimsWindow {
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+}
+
+extension Color {
+    /// The Verified result badge: magenta, so a computed result reads as its own kind of yes.
+    static let verifiedResult = Color(red: 0.85, green: 0.16, blue: 0.62)
+}
+
+extension ShapeStyle where Self == Color {
+    static var verifiedResult: Color { Color.verifiedResult }
 }

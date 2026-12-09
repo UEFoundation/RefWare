@@ -43,7 +43,12 @@ commands:
             export [-o claims.md]   hand-off report
             import-notes <edited.md>  keep notes you typed into an exported report (stored on each claim)
             evidence <C#> [--record N]  candidate supporting passages from the linked PDFs; record one as an IDI-Q
-            output <C#> <file> --text "exact text" [--dataset IDI|ACC,…]   bind a computed result to its output file (SHA-256);
+            output <C#> <file> --text "exact text" [--script F] [--summary F] [--dataset IDI|ACC,…]   bind a computed result to its
+                                    output file (SHA-256), with the script that computed it and its summary (fingerprinted);
+                                    a person then marks it --status verified-result
+            refusals [--all-projects] [--json]   refused attempts: actor, model, claim, attempted status, why (a status
+                                    without evidence, a quote not in the PDF, an acceptance the project doesn't allow)
+            relabel --from S --to S   a person's bulk judgment (e.g. self-citation → verified-result; each must qualify)
                                     add --text "…" --output FILE [--excerpt "…"] [--dataset …] does both in one step
   capture Send a page, PDF link, or DOI to the library — metadata plus the PDF (or a dated web snapshot)
             <url> [--project UEF-XXXX] [--claim C#] [--replace]
@@ -52,6 +57,12 @@ commands:
   nohit   [--last] [--quotes]   records (or IDI-Qs) never cited in a cite/ref build (or not in the last one)
   project list | create UEF-XXXX [--subproject S] | add-subproject UEF-XXXX "S"
           policy UEF-XXXX [--ai-may-finalize yes|no]   may an AI's judgment set a claim's status? (default: no — it's a proposal)
+                    [--cross-model-accept yes|no]   test condition: an AI may accept a *different* model's proposal (marked)
+          rename UEF-OLD UEF-NEW    everything comes along: records, claims, verified quotes, sub-projects, history
+          rename-subproject UEF-XXXX "Old" "New" · remove-subproject UEF-XXXX "S" (its records stay in the project)
+          remove UEF-XXXX           only an empty project (e.g. one created by mistake)
+          file <IDI>… [--project P] [--subproject S]   file records there (they keep their other projects)
+          unfile <IDI>… [--project P] [--subproject S]   take them out (refused if a claim or quote there uses them)
   dataset Public sequence datasets (BioProject, SRA study, GEO series, dbGaP) as library records, checked against the archives
             add <ACC>… [--project P] [--paper IDI] [--expect "what you think it is"] [--no-runs]   look up, check, save the run table;
                                     refused if the archive contradicts --expect (--anyway to override)
@@ -81,6 +92,7 @@ commands:
             [--library PATH] [--project UEF-XXXX] [--mailto EMAIL] [--reviewer SMH]
   pdf     fetch <IDI> | --all       download arXiv / open-access PDFs into PDFs/ next to the library
           attach <IDI> <file.pdf> [--move]   add a PDF (the previous one is kept in PDFs/merged/)
+          import <file.pdf|folder>… --project P [--subproject S]   new records from PDFs on disk, identified from their text
           orphans                   PDFs in the library folder that no record points to
   quote   check <IDI> --text "…"    is this exact passage in the PDF?
           add <IDI> --text "…" --project P [--claim C#]   verify and record as IDI #-Q#

@@ -72,6 +72,7 @@ New engine pieces behind it (also on the command line):
 - **History** (`refware-history.json` + `Exports/` beside the library) logs C/R builds with every IDI and IDI-Q cited, claims-list and reference-list exports (archived), transcript imports, PDFs added, quotes verified, merges and freezes.
 - **`[IDI 12-Q1]`** cites a verified quote, taking its page number from the quote record: (Smith, 2020, p. 4).
 - **Sub-projects:** `refware project create UEF-0001 --subproject "Section 1.3"`, `refware set 37 --subproject "Section 1.3"`, `refware claims set C4 --subproject …`.
+- **Reorganizing:** right-click a project or sub-project in **Projects** to rename it, add a sub-project, or import PDFs into it (or drop PDFs on it). Right-click records (select several with ⌘ or ⇧) to **Move to**, **Also file in**, or **Remove from** a project or sub-project. A rename saves a backup first and brings everything along: records, claims, verified quotes, sub-projects and history. A record that a claim or quote uses stays in that project. CLI: `refware project rename UEF-OLD UEF-NEW`, `rename-subproject`, `remove-subproject`, `file`/`unfile`, `refware pdf import <files|folder> --project P [--subproject S]`.
 - **Freeze:** `refware freeze --note "as submitted"` / `refware unfreeze`. While frozen, every edit is refused; builds still work and are logged.
 - **`refware status`, `refware nohit [--last] [--quotes]`:** the Stats/Status panels as text.
 

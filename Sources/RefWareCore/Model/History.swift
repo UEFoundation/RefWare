@@ -23,6 +23,8 @@ public struct HistoryEvent: Codable, Hashable, Sendable, Identifiable {
         case claimEdited = "claim-edited"
         /// A project was created, given a sub-project, or its review policy changed.
         case projectEdited = "project-edited"
+        /// An attempt RefWare refused (a status without the evidence for it, a quote not in the PDF…).
+        case refusal
         /// A kind this build doesn't know (written by a newer RefWare); its name is kept in `kindName`.
         case other
     }
@@ -35,6 +37,9 @@ public struct HistoryEvent: Codable, Hashable, Sendable, Identifiable {
     public var kind: Kind
     public var project: String?
     public var subproject: String?
+    /// The project / sub-project name this event was recorded under, if it has since been renamed.
+    public var formerProject: String?
+    public var formerSubproject: String?
     /// Human summary: the document built, the file exported, the PDF added…
     public var title: String
     /// IDIs involved — for a build, every IDI cited ("hits").
@@ -55,7 +60,7 @@ public struct HistoryEvent: Codable, Hashable, Sendable, Identifiable {
     }
     nonisolated(unsafe) private static var actorOverride: String?
 
-    private enum CodingKeys: String, CodingKey { case id, date, kind, project, subproject, title, idis, quoteTags, archived, source, actor }
+    private enum CodingKeys: String, CodingKey { case id, date, kind, project, subproject, formerProject, formerSubproject, title, idis, quoteTags, archived, source, actor }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +71,8 @@ public struct HistoryEvent: Codable, Hashable, Sendable, Identifiable {
         kindName = kind == .other && raw != "other" ? raw : nil
         project = try c.decodeIfPresent(String.self, forKey: .project)
         subproject = try c.decodeIfPresent(String.self, forKey: .subproject)
+        formerProject = try c.decodeIfPresent(String.self, forKey: .formerProject)
+        formerSubproject = try c.decodeIfPresent(String.self, forKey: .formerSubproject)
         title = try c.decode(String.self, forKey: .title)
         idis = try c.decodeIfPresent([IDI].self, forKey: .idis) ?? []
         quoteTags = try c.decodeIfPresent([String].self, forKey: .quoteTags) ?? []
@@ -81,6 +88,8 @@ public struct HistoryEvent: Codable, Hashable, Sendable, Identifiable {
         try c.encode(kindName ?? kind.rawValue, forKey: .kind)
         try c.encodeIfPresent(project, forKey: .project)
         try c.encodeIfPresent(subproject, forKey: .subproject)
+        try c.encodeIfPresent(formerProject, forKey: .formerProject)
+        try c.encodeIfPresent(formerSubproject, forKey: .formerSubproject)
         try c.encode(title, forKey: .title)
         try c.encode(idis, forKey: .idis)
         try c.encode(quoteTags, forKey: .quoteTags)
@@ -219,6 +228,8 @@ public struct LibraryInsights: Sendable {
     /// Claims in scope.
     public var claims: [Claim] { indexes.flatMap(\.claims).filter { subproject == nil || $0.subproject == subproject } }
     public var supportedClaims: [Claim] { claims.filter { $0.status == .supported } }
+    /// Claims that are the project's own computed results, bound to their outputs.
+    public var verifiedResults: [Claim] { claims.filter { $0.status == .verifiedResult } }
     /// Claims with an open flag ("questioned"), whatever their status.
     public var questionedClaims: [Claim] { claims.filter(\.isQuestioned) }
     /// Claims with an AI proposal awaiting a person.

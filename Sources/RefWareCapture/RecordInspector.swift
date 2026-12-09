@@ -24,6 +24,7 @@ struct RecordInspector: View {
                     checkStatus(ref)
                     facts(ref)
                     datasetFacts(ref)
+                    paperDatasets(ref)
                     actions(ref)
                     subprojects(ref)
                     duplicates(ref)
@@ -133,10 +134,14 @@ struct RecordInspector: View {
     }
 
     @ViewBuilder func subprojects(_ r: Reference) -> some View {
-        if let project = store.project, let index = store.library.projects[project], !index.subprojects.isEmpty {
-            let mine = Set(r.projects.first { $0.project == project }?.subprojects ?? [])
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Sub-projects in \(project)").font(.caption.bold()).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Projects").font(.caption.bold()).foregroundStyle(.secondary)
+            Text(r.projects.isEmpty ? "Not filed in any project." : r.projects.map { t in t.project + (t.subprojects.isEmpty ? "" : " › " + t.subprojects.joined(separator: ", ")) }.joined(separator: "  ·  "))
+                .font(.callout)
+            HStack { FilingMenu(store: store, ids: [r.id]) }.fixedSize().controlSize(.small)
+            if let project = store.project, let index = store.library.projects[project], !index.subprojects.isEmpty {
+                let mine = Set(r.projects.first { $0.project == project }?.subprojects ?? [])
+                Text("Sub-projects in \(project)").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, 4)
                 FlowRow(items: index.subprojects) { s in
                     Button { toggle(s, in: project, on: !mine.contains(s), r) } label: {
                         Label(s, systemImage: mine.contains(s) ? "checkmark.circle.fill" : "circle").font(.caption)
@@ -234,6 +239,84 @@ struct RecordInspector: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
     }
 
+    /// The papers a dataset comes from: linked records, each a click away, with the index's verdict.
+    @ViewBuilder func paperLinks(_ r: Reference, _ d: DatasetInfo) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("From the paper").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, 4)
+            if d.papers.isEmpty { Text("No paper linked yet.").font(.caption).foregroundStyle(.secondary) }
+            ForEach(d.papers, id: \.self) { p in
+                if let paper = store.library[p] {
+                    HStack(spacing: 6) {
+                        Button("IDI \(paper.id) · \(CitationFormatter(references: [paper]).inlineBody(paper)) — \(paper.title)") { UIEvents.shared.select = paper.id }
+                            .buttonStyle(.link).lineLimit(1).font(.caption)
+                        Spacer()
+                        Button { unlink(r.id, from: p) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.borderless).help("Unlink this paper")
+                    }
+                }
+            }
+            if let link = d.paperLink, !d.papers.isEmpty {
+                Label(linkText(link, d), systemImage: link == .confirmed ? "checkmark.seal.fill" : "questionmark.circle")
+                    .font(.caption).foregroundStyle(link == .confirmed ? Color.green : Color.orange)
+            }
+            Menu("Link a paper…") {
+                ForEach(store.library.references.values.filter { $0.dataset == nil && !d.papers.contains($0.id) }
+                    .sorted { ($0.authors.first?.family ?? $0.title) < ($1.authors.first?.family ?? $1.title) }, id: \.id) { p in
+                    Button("IDI \(p.id) · \(CitationFormatter(references: [p]).inlineBody(p)) — \(p.title.prefix(60))") { Task { await link(r.id, to: p.id) } }
+                }
+            }
+            .controlSize(.small).fixedSize()
+        }
+    }
+
+    func linkText(_ link: DatasetInfo.PaperLink, _ d: DatasetInfo) -> String {
+        switch link {
+        case .confirmed: "Confirmed: the paper's full text cites \(d.accession) (Europe PMC)"
+        case .unconfirmed: "As stated — no indexed paper cites \(d.accession), so it couldn't be checked"
+        case .otherPapers: "Not confirmed — the papers indexed as citing \(d.accession) don't include this one"
+        }
+    }
+
+    func link(_ dataset: IDI, to paper: IDI) async {
+        guard let d = store.library[dataset]?.dataset, let p = store.library[paper] else { return }
+        store.busy = "Checking whether IDI \(paper) cites \(d.accession)…"
+        let check = await Library.checkPaperLink(d, paper: p, client: ArchiveClient(mailto: store.mailto))
+        store.busy = nil
+        if store.mutate({ lib in
+            try lib.linkDataset(dataset, toPaper: paper, link: check.link, mentionedBy: check.mentionedBy)
+            return "\(d.accession) linked to IDI \(paper) — " + linkText(check.link, d) + "."
+        }) {
+            store.record(HistoryEvent(kind: .recordUpdated, project: store.project, title: "Dataset \(d.accession) linked to IDI \(paper) (\(check.link.rawValue))", idis: [dataset, paper]))
+        }
+    }
+
+    func unlink(_ dataset: IDI, from paper: IDI) {
+        guard let d = store.library[dataset]?.dataset else { return }
+        if store.mutate({ lib in try lib.unlinkDataset(dataset, fromPaper: paper); return "\(d.accession) unlinked from IDI \(paper)." }) {
+            store.record(HistoryEvent(kind: .recordUpdated, project: store.project, title: "Dataset \(d.accession) unlinked from IDI \(paper)", idis: [dataset, paper]))
+        }
+    }
+
+    /// On a paper: the datasets that come from it.
+    @ViewBuilder func paperDatasets(_ r: Reference) -> some View {
+        let sets = store.library.datasets(fromPaper: r.id)
+        if r.dataset == nil, !sets.isEmpty {
+            GroupBox("Datasets from this paper") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(sets, id: \.id) { s in
+                        let d = s.dataset!
+                        HStack(spacing: 6) {
+                            Button("IDI \(s.id) · \(d.accession) — \(d.archiveTitle ?? s.title)") { UIEvents.shared.select = s.id }
+                                .buttonStyle(.link).lineLimit(1).font(.caption)
+                            Spacer()
+                            if d.paperLink == .confirmed { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).help(linkText(.confirmed, d)) }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
     /// A dataset record: what the archive says, its run tables and key rules (edited from the command line).
     @ViewBuilder func datasetFacts(_ r: Reference) -> some View {
         if let d = r.dataset {
@@ -245,7 +328,7 @@ struct RecordInspector: View {
                     Text([d.assays.joined(separator: ", "), d.platforms.joined(separator: ", "),
                           d.samples.map { "\($0) samples" } ?? "", d.runs.map { "\($0) runs" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption)
-                    if let link = d.paperLink { Text("Link to its paper: \(link.rawValue)").font(.caption) }
+                    paperLinks(r, d)
                     ForEach(d.snapshots, id: \.sha256) { s in
                         Text("Run table \(s.fetched.formatted(date: .abbreviated, time: .shortened)) · \(s.runs) runs · SHA-256 \(s.sha256.prefix(12))…")
                             .font(.caption2.monospaced()).foregroundStyle(.secondary)
