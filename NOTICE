@@ -300,3 +300,57 @@ and reviewed by the human lead.
   the release.
   (Entry drafted by Claude Opus 5.5, the implementing instance, for Human
   Lead review.) Reviewed and Approved by SMH on Dec. 8 2026.
+
+2026-11-30 – 2026-12-08 — Claude Code / Opus 5.5 (Anthropic)
+  Project Reorganization, Verified Results, Refusal Logging and
+  Cross-Model Review (RefWare 1.4).
+
+  Context. Requests from the Human Lead and from the team of a study
+  designed to run with little human intervention: a project created under
+  the wrong ID (UEF-2608 for UEF-2609) with substantial work in it; computed
+  results that could only be marked "self-citation"; a refused "supported"
+  attempt by a model that left no trace in the claim's history; pending
+  proposals missing from exports; and a request for a test condition in
+  which models review each other's proposals. One defect surfaced during
+  the work: an app left running across an update could not read entries
+  that the newer command line had written, and refused the library.
+
+  RefWare 1.4.
+  - Project reorganization: projects and sub-projects can be renamed, with
+    records, claims, verified quotes, sub-projects and history carried
+    along, and a backup saved first. Records can be moved or filed between
+    projects and sub-projects; a record that a claim or quote uses stays in
+    that project. PDFs can be imported straight into a project or
+    sub-project, each identified from its own text, with a PDF already in
+    the library filed rather than added twice. A rehearsal on a copy of the
+    live library renamed UEF-2608 with every claim, quote and record
+    unchanged and the cited output identical.
+  - Verified result: a claim status for the project's own computed results.
+    It requires the exact figure to be found in the output file that
+    produced it, with the script and summary fingerprinted alongside. A
+    rerun that removes the figure, or a later change to the script or
+    summary, is reported. Shown with its own badge and listed in exports.
+  - Refused attempts recorded: a status the evidence does not allow, a quote
+    not found in the PDF (its wording kept), or an acceptance the project
+    does not permit is refused and recorded on the claim and in the history,
+    with actor, model, attempted status and reason. Listed by
+    `claims refusals`, for use as a measure of overclaiming.
+  - Exports show pending proposals, refused attempts and cross-model
+    acceptances under each claim, with counts per model.
+  - Cross-model acceptance: an optional test condition, off by default and
+    set by a person, under which an AI may accept a proposal from a
+    different model. The evidence rules still apply, and each such
+    acceptance is marked.
+  - Datasets and their papers stay separate records, linked; each link is
+    checked against the literature index and shown on both records.
+  - Forward compatibility: entries written by a newer RefWare are kept
+    rather than refused, and a running app that has been updated on disk
+    says to restart.
+  204 tests (from 184 in 1.3).
+
+  Scope: RefWare records what reviewers attempt and enforces the evidence
+  rules; whether a claim is correct remains a reviewer's judgment. The Human
+  Lead set the requirements, chose the status design, tested on her own
+  library, and approved the release.
+  (Entry drafted by Claude Opus 5.5, the implementing instance, for Human
+  Lead review.) Reviewed and Approved by SMH on Dec. 8 2026.
